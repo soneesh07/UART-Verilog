@@ -1,4 +1,13 @@
-module uart_rx(
+// UART receiver: 1 start bit, 8 data bits (LSB first), 1 stop bit, no parity.
+// Submodules (baud_counter, bit_counter, rx_shift_register) live in their own files.
+//
+// Change from the original receiver repo: mid-bit sampling.
+//   In START the baud counter runs for half a bit period (half = 1), so every
+//   later baud tick falls in the MIDDLE of a bit instead of on its edge.
+//   DATA shifts on every one of the 8 data ticks; STOP waits one more full bit.
+//   `done` pulses for one clock in the middle of the stop bit, and `data_out`
+//   holds the received byte while `done` is high.
+module uart_rx #(parameter BAUD_COUNT = 8)(
     input clk,
     input reset,
     input rx,
@@ -7,6 +16,7 @@ module uart_rx(
     output reg busy,
     output reg done
 );
+
 localparam IDLE  = 2'b00;
 localparam START = 2'b01;
 localparam DATA  = 2'b10;
@@ -19,10 +29,11 @@ wire bit_done;
 wire [7:0] rx_data;
 reg shift;
 
-baud_counter bc(
+baud_counter #(.BAUD_COUNT(BAUD_COUNT)) bc(
     .clk(clk),
     .reset(reset),
     .enable(current != IDLE),
+    .half(current == START),
     .baud_done(baud_done)
 );
 
@@ -34,7 +45,7 @@ bit_counter btc(
     .bit_done(bit_done)
 );
 
-shift_register sr(
+rx_shift_register sr(
     .clk(clk),
     .reset(reset),
     .rx(rx),
@@ -48,8 +59,9 @@ always @(posedge clk or posedge reset) begin
     else
         current <= next;
 end
+
 always @(*) begin
-    next = current;
+    next  = current;
     shift = 1'b0;
     case(current)
         IDLE: begin
@@ -64,18 +76,17 @@ always @(*) begin
 
         DATA: begin
             if(baud_done) begin
-                if(!bit_done)
-                    shift = 1'b1;
-                else
+                shift = 1'b1;
+                if(bit_done)
                     next = STOP;
             end
         end
 
         STOP: begin
-            if(baud_done) begin
+            if(baud_done)
                 next = IDLE;
-            end
         end
+
         default: begin
             next = IDLE;
         end
@@ -83,119 +94,32 @@ always @(*) begin
 end
 
 always @(*) begin
-
     busy = 1'b0;
     done = 1'b0;
 
     case(current)
-
         IDLE: begin
             busy = 1'b0;
             done = 1'b0;
         end
 
         START: begin
-            busy =1'b1;
+            busy = 1'b1;
             done = 1'b0;
-        end 
+        end
 
         DATA: begin
-            busy=1'b1;
-            done=1'b0;
-        end 
+            busy = 1'b1;
+            done = 1'b0;
+        end
 
-        STOP:begin
+        STOP: begin
             busy = 1'b1;
             done = baud_done;
         end
     endcase
 end
+
 assign data_out = rx_data;
-endmodule
 
-
-module baud_counter(
-    input clk,
-    input reset,
-    input enable,
-    output reg baud_done
-);
-parameter BAUD_COUNT=8;
-reg [8:0] baud;
-always @(posedge clk or posedge reset) begin
-    if(reset) begin
-        baud <= 0;
-        baud_done<=0;
-    end 
-    else begin
-        if(enable) begin
-            if (baud == BAUD_COUNT -1) begin
-                baud <= 0;
-                baud_done<=1;
-            end
-            else begin
-                baud<=baud+1'b1;
-                baud_done<=0;
-            end 
-        end
-        else begin
-            baud<=0;
-            baud_done<=1'b0;
-        end
-    end 
-end 
-
-endmodule
-
-
-
-module bit_counter(
-    input clk,
-    input reset,
-    input baud_done,
-    input enable,
-    output bit_done
-);
-reg [2:0] bit_count;
-parameter BIT_SIZE = 4'd8;
-assign bit_done = (bit_count == BIT_SIZE-1) && baud_done && enable;
-always @(posedge clk or posedge reset) begin  
-    if(reset) begin
-        bit_count<= 1'b0; 
-    end
-    else begin
-        if(baud_done && enable) begin
-            if(bit_count == BIT_SIZE-1'b1) begin
-                bit_count <=1'b0;
-            end
-            else
-                bit_count<= bit_count + 1'b1;
-        end
-        else begin
-            if(!enable) begin
-                bit_count<=0;
-            end
-        end
-    end
-end
-endmodule
-
-
-module shift_register(
-    input clk,
-    input reset,
-    input rx,
-    input shift,
-    output  [7:0] data_out
-);
-reg [7:0] shift_reg;
-assign data_out = shift_reg;
-
-    always @(posedge clk or posedge reset) begin
-    if(reset)
-        shift_reg <= 8'b0;
-    else if(shift)
-        shift_reg <= {rx, shift_reg[7:1]};
-
-end
 endmodule
